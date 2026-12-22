@@ -3,10 +3,6 @@ name: Build WirusMOD G29 Wheel Kernel (SM-G930W8 LOS17)
 on:
   workflow_dispatch:
     inputs:
-      base_boot_img_url:
-        description: "Optional direct URL to G930-los17-r29-boot.img (leave empty to also upload kernel Image only)"
-        required: false
-        default: ""
       patch_vid_pid:
         description: "Set USB gadget report_length=11 Wheel descriptor on /dev/hidg0"
         required: false
@@ -64,11 +60,20 @@ jobs:
         run: |
           export ARCH=arm64
           export SUBARCH=arm64
+          export ANDROID_MAJOR_VERSION=q
+          export ANDROID_VERSION=10
+          export PLATFORM_VERSION=10.0.0
           export CROSS_COMPILE="$HOME/toolchain/aarch64-linux-android-4.9/bin/aarch64-linux-android-"
           export KBUILD_BUILD_USER="kl166"
           export KBUILD_BUILD_HOST="cloud"
 
           cd "$GITHUB_WORKSPACE/kernel"
+
+          if [ ! -f "net/wireguard/Kconfig" ]; then
+            sed -i '/wireguard/d' net/Kconfig || true
+            sed -i '/wireguard/d' net/Makefile || true
+          fi
+
           DEFCONFIG=""
           for c in \
             exynos8890-herolte_defconfig \
@@ -80,14 +85,12 @@ jobs:
               break
             fi
           done
-          if [ -z "$DEFCONFIG" ]; then
-            DEFCONFIG=$(ls arch/arm64/configs/ | grep -i "herolte" | head -n 1)
-          fi
           echo "Using DEFCONFIG=$DEFCONFIG"
           test -n "$DEFCONFIG"
 
           make "$DEFCONFIG"
           ./scripts/config --enable CONFIG_USB_G_ANDROID || true
+          ./scripts/config --disable CONFIG_WIREGUARD || true
           make olddefconfig
           make -j"$(nproc)" Image
 
