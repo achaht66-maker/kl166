@@ -1,0 +1,103 @@
+name: Build WirusMOD G29 Wheel Kernel (SM-G930W8 LOS17)
+
+on:
+  workflow_dispatch:
+    inputs:
+      base_boot_img_url:
+        description: "Optional direct URL to G930-los17-r29-boot.img (leave empty to also upload kernel Image only)"
+        required: false
+        default: ""
+      patch_vid_pid:
+        description: "Set USB gadget report_length=11 Wheel descriptor on /dev/hidg0"
+        required: false
+        type: boolean
+        default: true
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout this kit
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison build-essential ccache cpio curl flex g++-multilib gcc-multilib \
+            git libelf-dev libncurses5-dev libssl-dev lz4 python3 python3-pip \
+            unzip xz-utils zip zlib1g-dev
+
+      - name: Download GCC 4.9 aarch64-linux-android toolchain
+        run: |
+          mkdir -p "$HOME/toolchain"
+          git clone --depth=1 https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_aarch64_aarch64-linux-android-4.9.git \
+            "$HOME/toolchain/aarch64-linux-android-4.9"
+
+      - name: Clone WirusMOD-AiO kernel source (aio-mkv8)
+        run: |
+          git clone --depth=1 -b aio-mkv8 \
+            https://github.com/Svirusx/EOL-Nethunter-s7-kernel-WirusMOD-AiO.git \
+            "$GITHUB_WORKSPACE/kernel"
+
+      - name: Inspect HID gadget files in kernel source
+        run: |
+          cd "$GITHUB_WORKSPACE/kernel"
+          find drivers/usb/gadget -maxdepth 3 -type f | sort
+          echo "=== grep ghid_device_android_keyboard ==="
+          grep -rn "ghid_device_android_keyboard" drivers/usb/gadget/ || true
+
+      - name: Apply 11-byte G29 wheel HID descriptor patch
+        if: ${{ inputs.patch_vid_pid }}
+        run: |
+          python3 "$GITHUB_WORKSPACE/scripts/patch_g29_hid.py" "$GITHUB_WORKSPACE/kernel"
+          cd "$GITHUB_WORKSPACE/kernel"
+          git diff drivers/usb/gadget/
+
+      - name: Show available G930/herolte defconfigs
+        run: |
+          ls -la "$GITHUB_WORKSPACE/kernel/arch/arm64/configs/" | grep -iE "hero|g930|exynos8890" || true
+
+      - name: Build kernel Image for G930 (herolte LOS17)
+        run: |
+          export ARCH=arm64
+          export SUBARCH=arm64
+          export CROSS_COMPILE="$HOME/toolchain/aarch64-linux-android-4.9/bin/aarch64-linux-android-"
+          export KBUILD_BUILD_USER="kl166"
+          export KBUILD_BUILD_HOST="cloud"
+
+          cd "$GITHUB_WORKSPACE/kernel"
+          DEFCONFIG=""
+          for c in \
+            exynos8890-herolte_defconfig \
+            herolte_defconfig \
+            wirusmod_herolte_defconfig \
+            tgpkernel_herolte_defconfig; do
+            if [ -f "arch/arm64/configs/$c" ]; then
+              DEFCONFIG="$c"
+              break
+            fi
+          done
+          if [ -z "$DEFCONFIG" ]; then
+            DEFCONFIG=$(ls arch/arm64/configs/ | grep -i "herolte" | head -n 1)
+          fi
+          echo "Using DEFCONFIG=$DEFCONFIG"
+          test -n "$DEFCONFIG"
+
+          make "$DEFCONFIG"
+          ./scripts/config --enable CONFIG_USB_G_ANDROID || true
+          make olddefconfig
+          make -j"$(nproc)" Image
+
+          mkdir -p "$GITHUB_WORKSPACE/out"
+          cp arch/arm64/boot/Image "$GITHUB_WORKSPACE/out/Image"
+          ls -lh "$GITHUB_WORKSPACE/out/Image"
+
+      - name: Upload built kernel artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: G930-los17-G29-wheel-kernel
+          path: out/
+          retention-days: 14
